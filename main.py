@@ -396,10 +396,10 @@ def build_item_fields(item=None, categories=None, default_category_id=None):
     ):
         # Col 1 : visual
         with ui.column().classes('gap-1'):
-            ul = ui.label('Photo / émoji').classes('text-xs font-semibold')
+            ul = ui.label('Ajouter un visuel').classes('text-xs font-semibold')
             ul.style('color: #64748b !important;')
             visual_input = ui.input(
-                placeholder='🎁 ou https://...',
+                placeholder='Inserer un émoji ou le lien vers une image',
                 value=item.get('image_url') or '',
             ).props('outlined rounded dense').classes('w-full')
 
@@ -412,14 +412,14 @@ def build_item_fields(item=None, categories=None, default_category_id=None):
                                   value=item.get('name', '')) \
                 .props('outlined rounded dense').classes('w-full')
             desc_input = ui.textarea(
-                'Description (optionnel)',
+                'Description (facultatif)',
                 value=item.get('description') or '') \
                 .props('outlined rounded dense autogrow') \
                 .classes('w-full')
 
         # Col 3 : liens dynamiques
         with ui.column().classes('gap-1'):
-            ll = ui.label('Liens').classes('text-xs font-semibold')
+            ll = ui.label('Ajouter des Liens :').classes('text-xs font-semibold')
             ll.style('color: #64748b !important;')
 
             links_container = ui.column().classes('w-full gap-2')
@@ -433,11 +433,11 @@ def build_item_fields(item=None, categories=None, default_category_id=None):
                     ) as box:
                         # [MOBILE] largeurs minimales réduites
                         site = ui.input(
-                            placeholder='Site', value=site_val,
+                            placeholder='Titre', value=site_val,
                         ).props('outlined rounded dense') \
                             .classes('flex-1 min-w-[60px]')
                         url = ui.input(
-                            placeholder='https://...', value=url_val,
+                            placeholder='Lien du site (http://...)', value=url_val,
                         ).props('outlined rounded dense') \
                             .classes('flex-[2] min-w-[80px]')
                         price = ui.number(
@@ -689,7 +689,7 @@ async def _open_offer_dialog(it, refresh_fn):
         sub.style('color: #64748b !important;')
 
         name_input = ui.input(
-            'Votre prénom (optionnel)',
+            'Votre prénom (facultatif)',
             value=app.storage.user.get('offerer_name', ''),
             placeholder='Ex. Alice',
         ).props('outlined rounded').classes('w-full')
@@ -1345,7 +1345,7 @@ def home():
             sec.style('color: #1e293b !important;')
 
             with ui.row().classes('gap-3 items-center flex-wrap'):
-                b2 = ui.button('Créer ma liste', icon='add',
+                b2 = ui.button('Ajouter ma liste', icon='add',
                                on_click=lambda: ui.navigate.to('/add'))
                 b2.props('unelevated no-caps rounded-full color=primary')
 
@@ -1482,21 +1482,21 @@ def add_page():
             s.style('color: #64748b !important;')
 
             title = ui.input('Titre de la liste',
-                             placeholder='Liste de Audrick') \
+                             placeholder='Exemple : Liste de Audrick') \
                 .props('outlined rounded').classes('w-full')
             description = ui.textarea(
-                'Description (optionnel)',
+                'Description (facultatif)',
                 placeholder='Quelques mots sur cette liste...',
             ).props('outlined rounded autogrow').classes('w-full mt-4')
 
             ui.separator().classes('my-6')
 
             # --- Visual : emoji ou URL d'image ou rien ---
-            lb_v = ui.label('Émoji ou URL d\'image (optionnel)') \
+            lb_v = ui.label('Ajouter un émoji ou une image (facultatif)') \
                 .classes('text-sm font-semibold mb-2')
             lb_v.style('color: #334155 !important;')
             visual_in = ui.input(
-                placeholder='🎁 ou https://...') \
+                placeholder="Insérer un émoji ou le lien d'une image (http://...)") \
                 .props('outlined rounded').classes('w-full')
 
             ui.separator().classes('my-6')
@@ -1504,14 +1504,12 @@ def add_page():
             # --- Familles autorisées à voir la liste ---
             with ui.row().classes('items-center gap-2'):
                 ui.icon('family_restroom').classes('text-indigo-500')
-                lb_f = ui.label('Familles autorisées').classes(
+                lb_f = ui.label('Familles (facultatif)').classes(
                     'text-sm font-semibold')
                 lb_f.style('color: #334155 !important;')
             hint_f = ui.label(
-                'Choisissez les familles qui peuvent voir cette liste. '
-                'Sans famille, la liste n’apparaît que dans le filtre '
-                '« Toutes ». Tapez un nom puis Entrée pour créer une '
-                'nouvelle famille.'
+                'Ajouter les noms des familles auxquelles cette liste est destinée'
+                ' afin de la retrouver plus facilement à l’aide du filtre par famille.'
             ).classes('text-xs mb-3 break-words')
             hint_f.style('color: #64748b !important;')
             family_select = ui.select(
@@ -1519,6 +1517,10 @@ def add_page():
                 label='Familles', new_value_mode='add-unique',
             ).props('outlined rounded use-chips clearable') \
                 .classes('w-full')
+            hint_f = ui.label(
+                'Pour ajouter un nouveau nom de famille, saisissez-le puis appuyez sur la touche « Entrée ».'
+            ).classes('text-xs mb-3 break-words italic')
+            hint_f.style('color: #64748b !important;')
 
             ui.separator().classes('my-6')
 
@@ -1547,10 +1549,9 @@ def add_page():
             ui.separator().classes('my-6')
             with ui.row().classes('items-center gap-2'):
                 ui.icon('lock').classes('text-indigo-500')
-                lb3 = ui.label('Mot de passe administrateur').classes(
-                    'text-sm font-semibold')
+                lb3 = ui.label("Mot de passe").classes('text-sm font-semibold')
                 lb3.style('color: #334155 !important;')
-            hint = ui.label('Nécessaire pour modifier la liste plus tard.') \
+            hint = ui.label('Nécessaire pour modifier votre liste.') \
                 .classes('text-xs mb-3')
             hint.style('color: #64748b !important;')
 
@@ -1610,7 +1611,7 @@ def add_page():
                           type='positive')
                 ui.navigate.to(f'/wishlist/{wid}')
 
-            ui.button('Créer la liste', icon='check', on_click=submit) \
+            ui.button('Ajouter ma liste', icon='check', on_click=submit) \
                 .props('unelevated rounded-full color=primary') \
                 .classes('w-full mt-6 py-3 text-base font-semibold')
 
@@ -2097,10 +2098,10 @@ def wishlist_page(wid: int):
     @ui.refreshable
     def admin_button():
         if is_admin:
-            b = ui.button('Quitter le mode édition', icon='lock',
+            b = ui.button("Quitter la modification de ma liste", icon='lock',
                           on_click=logout_admin)
         else:
-            b = ui.button('Mode édition', icon='edit',
+            b = ui.button('Modifier ma liste', icon='edit',
                           on_click=ask_password)
         b.props('unelevated no-caps rounded-full color=primary')
         b.classes('shadow-md')
@@ -2227,8 +2228,8 @@ def wishlist_page(wid: int):
                         # Toggle : même style/taille que « Mode édition »,
                         # masqué en mode édition (état des offres masqué, anti-spoiler).
                         if not is_admin:
-                            lbl = ('Masquer les offres' if show_offers
-                                   else 'Afficher les offres')
+                            lbl = ('Masquer les petites attentions' if show_offers
+                                   else 'Voir les petites attentions')
                             ic = ('visibility_off' if show_offers
                                   else 'visibility')
                             tb = ui.button(lbl, icon=ic,
