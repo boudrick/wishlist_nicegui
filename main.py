@@ -1,4 +1,3 @@
-import json
 import secrets
 import unicodedata
 from nicegui import ui, app
@@ -45,11 +44,38 @@ def _is_image_url(value):
     return v.startswith('http://') or v.startswith('https://')
 
 
-def _open_wishlist(wid, url, is_internal):
-    if is_internal:
-        ui.navigate.to(f'/wishlist/{wid}')
-    elif url:
-        ui.run_javascript(f'window.open({json.dumps(url)}, "_blank")')
+def _external_href(url):
+    """URL absolue d'un lien externe.
+
+    Les navigateurs (Safari en tête) n'ouvrent un lien que si l'adresse
+    est complète : on ajoute donc le schéma quand il manque
+    (« www.exemple.fr » -> « https://www.exemple.fr »).
+    """
+    value = str(url or '').strip()
+    if not value:
+        return ''
+    if value.startswith(('http://', 'https://')):
+        return value
+    if value.startswith('//'):
+        return f'https:{value}'
+    return f'https://{value}'
+
+
+def _new_tab_anchor(href, classes=''):
+    """Vrai lien HTML ouvrant `href` dans un nouvel onglet.
+
+    Safari (surtout sur iPhone) bloque `window.open` déclenché après un
+    aller-retour serveur : à ce moment le clic n'est plus considéré
+    comme une action utilisateur et la fenêtre est vue comme un popup.
+    Un `<a href target="_blank">` natif, lui, n'est jamais bloqué et
+    fonctionne aussi au clavier ou avec le clic du milieu.
+    """
+    anchor = ui.element('a').classes(classes)
+    anchor._props['href'] = href
+    anchor._props['target'] = '_blank'
+    anchor._props['rel'] = 'noopener noreferrer'
+    anchor.update()
+    return anchor
 
 
 def _my_reservations_set():
@@ -72,7 +98,10 @@ def _remove_my_reservation(res_id):
 # ============================================================
 # Familles / filtre d'accueil
 # ============================================================
-FAMILY_FILTER_KEY = 'home_family_filter'
+# Le filtre par famille n'est volontairement pas mémorisé : à chaque
+# affichage de l'accueil il repart sur « Toutes », pour ne jamais
+# masquer de listes à cause d'un filtre choisi lors d'une visite
+# précédente.
 
 
 def _wishlist_families(w):
@@ -93,23 +122,6 @@ def _family_matches(w, family):
     wanted = family.casefold()
     return any(f.casefold() == wanted
                for f in _wishlist_families(w))
-
-
-def _read_family_filter():
-    try:
-        return app.storage.user.get(FAMILY_FILTER_KEY) or ''
-    except RuntimeError:
-        return ''
-
-
-def _write_family_filter(value):
-    try:
-        if value:
-            app.storage.user[FAMILY_FILTER_KEY] = value
-        else:
-            app.storage.user.pop(FAMILY_FILTER_KEY, None)
-    except RuntimeError:
-        pass
 
 
 def _norm_search(value):
@@ -1227,25 +1239,25 @@ def home():
     add_reset_on_leave_js()
     wishlists = get_wishlists()
 
-    selected_family = {'value': _read_family_filter()}
-    known_families = get_all_families()
-    if (selected_family['value']
-            and selected_family['value'] not in known_families):
-        # La famille mémorisée n'existe plus (liste modifiée/supprimée).
-        selected_family['value'] = ''
-        _write_family_filter('')
+    # Filtre non persistant : chaque affichage de l'accueil démarre sur
+    # « Toutes » (aucune famille sélectionnée).
+    selected_family = {'value': ''}
+    try:
+        # Supprime une éventuelle valeur laissée par l'ancienne version
+        # (le filtre était alors mémorisé d'une visite à l'autre).
+        app.storage.user.pop('home_family_filter', None)
+    except RuntimeError:
+        pass
 
     search_input = None
 
     def select_family(value):
         selected_family['value'] = value
-        _write_family_filter(value)
         family_bar.refresh()
         lists_panel.refresh()
 
     def reset_filters():
         selected_family['value'] = ''
-        _write_family_filter('')
         if search_input is not None:
             search_input.value = ''
         family_bar.refresh()
@@ -1271,8 +1283,9 @@ def home():
         families_now = get_all_families()
         if (selected_family['value']
                 and selected_family['value'] not in families_now):
+            # La famille sélectionnée n'existe plus (liste modifiée ou
+            # supprimée entre-temps) : retour au filtre « Toutes ».
             selected_family['value'] = ''
-            _write_family_filter('')
 
         if not families_now:
             # Aucune famille définie : le filtre n'aurait que « Toutes ».
@@ -1386,6 +1399,7 @@ def home():
 def render_wishlist_card(w, item_count, on_edit):
     is_internal = w['type'] == 'internal'
     color = w.get('color') or 'indigo'
+    external_href = '' if is_internal else _external_href(w.get('url'))
 
     card = ui.element('div').classes(
         'soft-card hover-lift overflow-hidden flex flex-col '
@@ -1395,14 +1409,26 @@ def render_wishlist_card(w, item_count, on_edit):
     with card:
         # Zone cliquable séparée du crayon : un clic sur l'icône ne
         # déclenche donc pas l'ouverture de la liste.
-        with ui.element('div').classes(
-            'flex flex-col h-full w-full cursor-pointer'
-        ) as clickable:
+        # - liste interne : simple zone cliquable (navigation interne) ;
+        # - liste externe : véritable lien <a target="_blank">. C'est le
+        #   seul moyen fiable d'ouvrir un autre site depuis Safari, qui
+        #   bloque les `window.open` déclenchés après un aller-retour
+        #   serveur (le clic n'est alors plus une action utilisateur).
+        zone_classes = 'flex flex-col h-full w-full cursor-pointer'
+        if is_internal:
+            clickable = ui.element('div').classes(zone_classes)
             clickable.on(
                 'click',
-                lambda wid=w['id'], url=w['url'], internal=is_internal:
-                    _open_wishlist(wid, url, internal))
+                lambda wid=w['id']: ui.navigate.to(f'/wishlist/{wid}'))
+        elif external_href:
+            clickable = _new_tab_anchor(external_href, zone_classes)
+            clickable.style(
+                'text-decoration: none !important; '
+                'color: inherit !important;')
+        else:
+            clickable = ui.element('div').classes(zone_classes)
 
+        with clickable:
             band = ui.element('div').classes(
                 'px-4 md:px-5 py-5 md:py-6 pr-12 md:pr-14 '
                 'flex items-center gap-3'
@@ -1940,6 +1966,42 @@ async def admin_delete_wishlist_dialog(w, refresh_fn):
         ui.notify('Liste supprimée.', type='info')
 
 
+def admin_edit_wishlist(w):
+    """Ouvre une liste depuis l'administration, directement en édition.
+
+    Le mode édition de la page détail est mémorisé dans le stockage
+    utilisateur (`admin_wl_<id>`), exactement comme après la saisie du
+    mot de passe : on le positionne avant de naviguer, ce qui évite de
+    redemander le mot de passe et d'avoir à cliquer sur « Modifier ma
+    liste » une fois sur la page.
+    """
+    app.storage.user[f"admin_wl_{w['id']}"] = True
+    ui.navigate.to(f"/wishlist/{w['id']}")
+
+
+def render_admin_open_button(w, is_internal):
+    """Bouton « Ouvrir » : navigation interne, ou lien externe natif.
+
+    Pour une liste externe, le bouton porte un vrai `href` (Quasar
+    rend alors un <a>). C'est indispensable avec Safari, qui bloque
+    `window.open` déclenché après un aller-retour serveur.
+    """
+    if is_internal:
+        btn = ui.button(
+            'Ouvrir', icon='open_in_new',
+            on_click=lambda: ui.navigate.to(f"/wishlist/{w['id']}"))
+    else:
+        btn = ui.button('Ouvrir', icon='open_in_new')
+        href = _external_href(w.get('url'))
+        if href:
+            btn._props['href'] = href
+            btn._props['target'] = '_blank'
+            btn._props['rel'] = 'noopener noreferrer'
+            btn.update()
+    btn.props('flat dense no-caps color=primary')
+    return btn
+
+
 def render_admin_wishlist_row(w, item_count, refresh_fn):
     is_internal = w['type'] == 'internal'
     has_pwd = bool(w.get('password'))
@@ -1973,7 +2035,8 @@ def render_admin_wishlist_row(w, item_count, refresh_fn):
                         '#d1fae5' if has_pwd else '#fef3c7',
                         '#047857' if has_pwd else '#b45309')
                 if not is_internal and w.get('url'):
-                    lk = ui.link(w['url'], w['url'], new_tab=True) \
+                    lk = ui.link(_external_href(w['url']),
+                                 _external_href(w['url']), new_tab=True) \
                         .classes('text-xs break-all')
                     lk.style('color: #4338ca !important;')
 
@@ -1981,10 +2044,14 @@ def render_admin_wishlist_row(w, item_count, refresh_fn):
                 'gap-1 flex-wrap items-center justify-start md:justify-end '
                 'w-full md:w-auto'
             ):
-                ui.button('Ouvrir', icon='open_in_new',
-                          on_click=lambda: _open_wishlist(
-                              w['id'], w.get('url'), is_internal)) \
-                    .props('flat dense no-caps color=primary')
+                if is_internal:
+                    # Aller sur la liste et arriver en mode édition.
+                    btn_edit = ui.button(
+                        'Modifier', icon='edit_note',
+                        on_click=lambda: admin_edit_wishlist(w))
+                    btn_edit.props('flat dense no-caps color=primary')
+                    btn_edit.tooltip('Ouvrir la liste en mode édition')
+                render_admin_open_button(w, is_internal)
                 ui.button('Renommer', icon='edit',
                           on_click=lambda:
                               admin_rename_wishlist_dialog(w, refresh_fn)) \
@@ -2070,6 +2137,12 @@ def wishlist_page(wid: int):
         # On relit la liste : le mot de passe a pu être réinitialisé
         # depuis la page d'administration entre-temps.
         w = get_wishlist(wid) or w
+        if _admin_unlocked():
+            # Accès administration déjà validé dans cet onglet : inutile
+            # de redemander le mot de passe de la liste.
+            set_admin(True)
+            ui.notify('Mode édition activé.', type='positive')
+            return
         if w.get('password'):
             pwd = await prompt_password()
         else:
