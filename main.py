@@ -1,3 +1,4 @@
+import asyncio
 import secrets
 import unicodedata
 from nicegui import ui, app
@@ -19,6 +20,7 @@ from theme import (
     DEFAULT_GRADIENT, DEFAULT_SOLID, WISHLIST_COLORS,
     solid_css, light_bg,
 )
+from link_metadata import fetch_link_metadata
 
 init_db()
 
@@ -416,6 +418,25 @@ def build_item_fields(item=None, categories=None, default_category_id=None):
                 value=item.get('image_url') or '',
             ).props('outlined rounded dense').classes('w-full')
 
+            # Aperçu de l'image : se met à jour à chaque changement du
+            # champ (saisie, collage, auto-remplissage).
+            visual_preview = ui.image('').classes(
+                'w-full max-w-[180px] h-24 rounded-lg bg-white mt-1') \
+                .props('fit=contain')
+            visual_preview.set_visibility(False)
+
+            def refresh_visual_preview():
+                value = (visual_input.value or '').strip()
+                if value.startswith(('http://', 'https://')):
+                    visual_preview.set_source(value)
+                    visual_preview.set_visibility(True)
+                else:
+                    visual_preview.set_visibility(False)
+
+            visual_input.on_value_change(
+                lambda e: refresh_visual_preview())
+            refresh_visual_preview()
+
         # Col 2 : titre + desc
         with ui.column().classes('gap-2'):
             sec = ui.label('Cadeau').classes(
@@ -432,11 +453,230 @@ def build_item_fields(item=None, categories=None, default_category_id=None):
 
         # Col 3 : liens dynamiques
         with ui.column().classes('gap-1'):
-            ll = ui.label('Ajouter des Liens :').classes('text-xs font-semibold')
+            ll = ui.label('Ajouter des Liens :').classes(
+                'text-xs font-semibold')
             ll.style('color: #64748b !important;')
+            hint_link = ui.label(
+                "Collez le lien d'un site : le récap s'ouvre tout seul pour "
+                "le premier lien saisi, sinon cliquez sur ✨."
+            ).classes('text-[11px] mb-1')
+            hint_link.style('color: #94a3b8 !important;')
 
             links_container = ui.column().classes('w-full gap-2')
             link_rows = []
+
+            async def fetch_info(entry):
+                """Lit la page du lien et garde le résultat en cache.
+
+                Une seule requête à la fois par ligne : le préchargement
+                et le clic sur ✨ attendent le même résultat.
+                """
+                url_value = (entry['url'].value or '').strip()
+                if not url_value:
+                    return None
+                cache = entry.get('cache')
+                if cache and cache.get('url') == url_value:
+                    return cache.get('info')
+                task = entry.get('task')
+                if (task is None or task.done()
+                        or entry.get('task_url') != url_value):
+                    task = asyncio.ensure_future(
+                        asyncio.to_thread(fetch_link_metadata, url_value))
+                    entry['task'] = task
+                    entry['task_url'] = url_value
+                btn = entry.get('btn')
+                if btn is not None:
+                    btn.props(add='loading')
+                try:
+                    info = await task
+                except Exception:
+                    info = None
+                finally:
+                    if btn is not None:
+                        btn.props(remove='loading')
+                if info is not None:
+                    entry['cache'] = {'url': url_value, 'info': info}
+                return info
+
+            def fields_empty(entry):
+                """Vrai s'il reste au moins un champ à compléter."""
+                return (not (name_input.value or '').strip()
+                        or not (visual_input.value or '').strip()
+                        or not (entry['site'].value or '').strip()
+                        or entry['price'].value in (None, '', 0))
+
+            async def prefetch(entry):
+                """Lecture silencieuse quand on quitte le champ URL.
+
+                Aucun champ n'est modifié ici : les infos sont seulement
+                mises en cache pour ouvrir le récapitulatif plus vite.
+                """
+                url_value = (entry['url'].value or '').strip()
+                if not url_value or not fields_empty(entry):
+                    return
+                cache = entry.get('cache')
+                if cache and cache.get('url') == url_value:
+                    return
+                await fetch_info(entry)
+
+            async def open_recap(entry):
+                """Ouvre le récapitulatif (un seul à la fois par lien)."""
+                if entry.get('recap_open'):
+                    return
+                entry['recap_open'] = True
+                try:
+                    await show_recap(entry)
+                finally:
+                    entry['recap_open'] = False
+
+            async def show_recap(entry):
+                """Récapitule les infos trouvées et applique la sélection.
+
+                Chaque champ est proposé avec une case à cocher (cochée
+                si le champ est vide, décochée s'il faut remplacer une
+                valeur déjà saisie). L'image est prévisualisée.
+                """
+                url_value = (entry['url'].value or '').strip()
+                if not url_value:
+                    ui.notify("Saisissez d'abord le lien du site.",
+                              type='info')
+                    return
+                info = await fetch_info(entry)
+                if info is None:
+                    ui.notify('Impossible de lire ce lien (site protégé, '
+                              'hors ligne ou adresse non autorisée).',
+                              type='warning')
+                    return
+
+                title = (info.get('title') or '').strip()
+                image = (info.get('image') or '').strip()
+                site = (info.get('site') or '').strip()
+                price = info.get('price')
+                currency = (info.get('currency') or '').strip().upper()
+                price_ok = price is not None and currency in ('', 'EUR', '€')
+
+                if not title and not image and not site and price is None:
+                    ui.notify('Aucune information trouvée sur cette page.',
+                              type='info')
+                    return
+
+                def empty(field):
+                    return not str(field.value or '').strip()
+
+                def replaced(field):
+                    return '' if empty(field) else "  (remplace l'actuel)"
+
+                price_empty = entry['price'].value in (None, '', 0)
+
+                with ui.dialog() as dialog, ui.card().classes(
+                    'w-[560px] max-w-[calc(100vw-1rem)] p-4 md:p-6 '
+                    'rounded-2xl max-h-[90vh] overflow-y-auto'
+                ):
+                    t = ui.label('Informations trouvées sur le site') \
+                        .classes('text-lg font-bold')
+                    t.style('color: #1e293b !important;')
+                    sub = ui.label(url_value).classes(
+                        'text-xs break-all mt-1 mb-4')
+                    sub.style('color: #64748b !important;')
+
+                    cb_title = cb_image = cb_site = cb_price = None
+                    with ui.column().classes('w-full gap-2'):
+                        if title:
+                            cb_title = ui.checkbox(
+                                f'Titre : {title}{replaced(name_input)}',
+                                value=empty(name_input))
+                        if site:
+                            cb_site = ui.checkbox(
+                                f'Nom du site : {site}'
+                                f'{replaced(entry["site"])}',
+                                value=empty(entry['site']))
+                        if price is not None:
+                            if price_ok:
+                                shown = f'{price:.2f}'.replace('.', ',')
+                                extra = '' if price_empty else \
+                                    "  (remplace l'actuel)"
+                                cb_price = ui.checkbox(
+                                    f'Prix : {shown} €{extra}',
+                                    value=price_empty)
+                            else:
+                                off = ui.checkbox(
+                                    f'Prix : {price:g} {currency} '
+                                    '(devise non reprise)', value=False)
+                                off.set_enabled(False)
+                        if image:
+                            cb_image = ui.checkbox(
+                                f'Image{replaced(visual_input)}',
+                                value=empty(visual_input))
+                            with ui.row().classes(
+                                'items-center gap-3 ml-8 mb-1'
+                            ):
+                                ui.image(image).classes(
+                                    'w-16 h-16 rounded-lg bg-white') \
+                                    .props('fit=contain')
+                                img_lbl = ui.label(image).classes(
+                                    'text-[10px] break-all')
+                                img_lbl.style(
+                                    'color: #64748b !important;')
+
+                    def apply():
+                        applied = []
+                        if cb_title is not None and cb_title.value:
+                            name_input.value = title
+                            applied.append('titre')
+                        if cb_image is not None and cb_image.value:
+                            visual_input.value = image
+                            refresh_visual_preview()
+                            applied.append('image')
+                        if cb_site is not None and cb_site.value:
+                            entry['site'].value = site
+                            applied.append('nom du site')
+                        if (cb_price is not None and cb_price.value
+                                and price_ok):
+                            entry['price'].value = price
+                            applied.append('prix')
+                        if not applied:
+                            ui.notify('Aucun champ sélectionné.',
+                                      type='info')
+                            return
+                        dialog.submit(applied)
+
+                    with ui.row().classes('w-full justify-end gap-2 mt-4'):
+                        ui.button('Annuler',
+                                  on_click=lambda: dialog.submit(None)) \
+                            .props('flat rounded-lg color=grey-7')
+                        ui.button('Appliquer', icon='check', on_click=apply) \
+                            .props('unelevated rounded-lg color=primary')
+
+                applied = await dialog
+                if applied:
+                    ui.notify('Champs mis à jour : '
+                              + ', '.join(applied) + '.', type='positive')
+
+            def is_first_link(entry):
+                """Vrai si c'est le seul lien à avoir une adresse saisie."""
+                return not any(
+                    other is not entry
+                    and (other['url'].value or '').strip()
+                    for other in link_rows)
+
+            async def auto_recap(entry):
+                """Récap automatique pour le premier lien saisi.
+
+                Déclenché quand on quitte le champ URL. Les autres liens
+                restent en lecture silencieuse (récap au clic sur ✨).
+                Un seul récap automatique par adresse : l'annuler ne le
+                fait pas revenir.
+                """
+                url_value = (entry['url'].value or '').strip()
+                if not url_value:
+                    return
+                changed = (url_value != entry.get('initial_url')
+                           and url_value != entry.get('auto_url'))
+                if not changed or not is_first_link(entry):
+                    await prefetch(entry)
+                    return
+                entry['auto_url'] = url_value
+                await open_recap(entry)
 
             def add_link_row(site_val='', url_val='', price_val=None):
                 with links_container:
@@ -450,7 +690,8 @@ def build_item_fields(item=None, categories=None, default_category_id=None):
                         ).props('outlined rounded dense') \
                             .classes('flex-1 min-w-[60px]')
                         url = ui.input(
-                            placeholder='Lien du site (http://...)', value=url_val,
+                            placeholder='Lien du site (http://...)',
+                            value=url_val,
                         ).props('outlined rounded dense') \
                             .classes('flex-[2] min-w-[80px]')
                         price = ui.number(
@@ -459,8 +700,23 @@ def build_item_fields(item=None, categories=None, default_category_id=None):
                         ).props('outlined rounded dense') \
                             .classes('w-14 flex-shrink-0')
 
-                        entry = {'site': site, 'url': url,
-                                 'price': price, 'box': box}
+                        entry = {'site': site, 'url': url, 'price': price,
+                                 'box': box, 'btn': None,
+                                 'cache': None, 'task': None,
+                                 'task_url': '',
+                                 'initial_url': url_val, 'auto_url': '',
+                                 'recap_open': False}
+
+                        # Auto-remplissage : ouvre le récapitulatif.
+                        fill_btn = ui.button(
+                            icon='auto_awesome',
+                            on_click=lambda e=entry: open_recap(e))
+                        fill_btn.props(
+                            'flat round dense color=primary size=xs')
+                        fill_btn.tooltip(
+                            'Récupérer les infos de ce lien '
+                            '(récapitulatif)')
+                        entry['btn'] = fill_btn
 
                         def remove(e=entry):
                             if e in link_rows:
@@ -470,6 +726,13 @@ def build_item_fields(item=None, categories=None, default_category_id=None):
                         ui.button(icon='close', on_click=remove) \
                             .props('flat round dense '
                                    'color=negative size=xs')
+
+                        # Premier lien saisi : récap automatique. Liens
+                        # suivants : lecture silencieuse, récap au clic
+                        # sur ✨ (voir auto_recap).
+                        url.on('blur', lambda e=entry: auto_recap(e))
+                        url.on('keydown.enter',
+                               lambda e=entry: auto_recap(e))
                         link_rows.append(entry)
 
             existing = item.get('links') or []
