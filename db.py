@@ -517,8 +517,47 @@ def swap_item_position(item_id, direction):
 # ============================================================
 # Réservations
 # ============================================================
+def get_item_offer_status(item_id):
+    """État des offres d'un cadeau, relu au moment de l'action.
+
+    Permet de vérifier la disponibilité réelle juste avant d'ouvrir le
+    formulaire « J'offre » : l'affichage peut être masqué ou périmé.
+    Retourne ``{'max_offers': ..., 'reservations': [...]}`` ou ``None``
+    si le cadeau n'existe plus.
+    """
+    with connection() as conn:
+        row = conn.execute(
+            'SELECT max_offers FROM items WHERE id=?',
+            (item_id,)).fetchone()
+        if row is None:
+            return None
+        reservations = [dict(r) for r in conn.execute(
+            'SELECT * FROM reservations WHERE item_id=? '
+            'ORDER BY created_at', (item_id,))]
+    return {'max_offers': row['max_offers'], 'reservations': reservations}
+
+
 def add_reservation(item_id, offerer_name=None, _conn=None):
+    """Ajoute une offre, sauf si le cadeau est déjà complet.
+
+    La disponibilité est vérifiée juste avant l'insertion (dans la même
+    transaction) : entre l'affichage masqué et la confirmation du
+    formulaire, une autre personne a pu offrir le cadeau.
+    Retourne l'id de l'offre, ou ``None`` si le cadeau n'existe plus ou
+    si la quantité maximale est déjà atteinte.
+    """
     with _ctx(_conn) as conn:
+        row = conn.execute(
+            'SELECT max_offers FROM items WHERE id=?', (item_id,)).fetchone()
+        if row is None:
+            return None
+        max_offers = row['max_offers']
+        if max_offers is not None:
+            count = conn.execute(
+                'SELECT COUNT(*) FROM reservations WHERE item_id=?',
+                (item_id,)).fetchone()[0]
+            if count >= max_offers:
+                return None
         cur = conn.execute(
             'INSERT INTO reservations (item_id, offerer_name) VALUES (?,?)',
             (item_id, offerer_name))

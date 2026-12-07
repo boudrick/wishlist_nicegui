@@ -11,6 +11,7 @@ from db import (
     get_items_with_links, create_item, update_item, delete_item,
     swap_item_position, get_item_counts,
     add_reservation, delete_reservation, delete_reservations_for_item,
+    get_item_offer_status,
     parse_families, get_all_families,
 )
 from theme import (
@@ -688,6 +689,13 @@ def _remove_reservation(res_id, refresh_fn):
     ui.notify('Offre supprimée.', type='info')
 
 
+OFFER_SECRET_HINT = (
+    "Pour voir quels cadeaux sont déjà offerts, cliquez sur "
+    "« Voir la disponibilité » ou sur « Voir les petites attentions » "
+    "en haut de la page."
+)
+
+
 async def _open_offer_dialog(it, refresh_fn):
     # [MOBILE] largeur plafonnée + padding réduit
     with ui.dialog() as dialog, ui.card().classes(
@@ -711,6 +719,15 @@ async def _open_offer_dialog(it, refresh_fn):
             if name:
                 app.storage.user['offerer_name'] = name
             res_id = add_reservation(it['id'], name)
+            if res_id is None:
+                # Dernière vérification : le cadeau a pu être offert
+                # entre l'ouverture du formulaire et la confirmation.
+                ui.notify(
+                    "Entre-temps, quelqu'un a déjà offert ce cadeau. "
+                    + OFFER_SECRET_HINT,
+                    type='warning', multi_line=True, timeout=9000)
+                dialog.submit('full')
+                return
             _add_my_reservation(res_id)
             dialog.submit(True)
 
@@ -721,13 +738,44 @@ async def _open_offer_dialog(it, refresh_fn):
             ui.button('Confirmer', icon='favorite', on_click=confirm) \
                 .props('unelevated rounded-lg color=primary')
 
-    if await dialog:
+    result = await dialog
+    if result:
         refresh_fn()
+    if result is True:
         ui.notify('Merci ! Votre offre est enregistrée.',
                   type='positive')
 
 
-def render_offer_zone(it, refresh_fn, my_res, is_admin=False):
+async def _handle_offer_click(it, refresh_fn, my_res):
+    """Clic sur « J'offre » : contrôle réel avant d'ouvrir le formulaire.
+
+    Tant que l'état des offres est masqué, le bouton est affiché pour
+    tous les cadeaux (pour ne rien révéler). La disponibilité est donc
+    vérifiée au dernier moment : elle a pu changer depuis l'affichage.
+    """
+    status = get_item_offer_status(it['id'])
+    if status is None:
+        ui.notify("Ce cadeau n'existe plus.", type='warning')
+        refresh_fn()
+        return
+
+    reservations = status['reservations']
+    max_offers = status['max_offers']
+
+    if any(r['id'] in my_res for r in reservations):
+        ui.notify('Vous avez déjà offert ce cadeau.', type='info')
+        return
+
+    if max_offers is not None and len(reservations) >= max_offers:
+        ui.notify(
+            "Quelqu'un a déjà offert ce cadeau. " + OFFER_SECRET_HINT,
+            type='warning', multi_line=True, timeout=9000)
+        return
+
+    await _open_offer_dialog(it, refresh_fn)
+
+
+def render_offer_zone(it, refresh_fn, my_res, revealed, reveal_fn):
     # `my_res` est lu une seule fois par page (voir page_body),
     # pas à chaque item rendu.
     reservations = it.get('reservations') or []
@@ -735,6 +783,39 @@ def render_offer_zone(it, refresh_fn, my_res, is_admin=False):
     count = len(reservations)
     i_reserved = any(r['id'] in my_res for r in reservations)
 
+    if not revealed:
+        # État masqué : ligne identique pour tous les cadeaux (aucune
+        # quantité, aucun nom) et « J'offre » toujours visible, même
+        # si le cadeau est déjà offert. Impossible de deviner la
+        # disponibilité d'un cadeau ; le clic sur « J'offre » vérifie
+        # la réalité côté serveur (voir _handle_offer_click).
+        with ui.row().classes('wl-offer-zone w-full'):
+            # Le bouton de révélation occupe exactement la place du
+            # badge d'état (même pilule, même couleur neutre), mais
+            # sans quantité ni nom.
+            pill = ui.element('button').classes(
+                'inline-flex items-center gap-1 text-[11px] font-semibold '
+                'px-2 py-0.5 rounded-full cursor-pointer')
+            pill.style('background-color: #e2e8f0 !important; '
+                       'color: #475569 !important; border: 0;')
+            pill.props('type=button')
+            pill.on('click', reveal_fn)
+            pill.tooltip('Afficher la quantité et les noms des offreurs')
+            with pill:
+                ui.icon('visibility').style(
+                    'font-size: 14px !important;')
+                ui.html('Voir la disponibilité', tag='span') \
+                    .classes('text-[11px]')
+            ui.space()
+            j = ui.button(
+                "J'offre", icon='favorite',
+                on_click=lambda: _handle_offer_click(it, refresh_fn, my_res),
+            )
+            j.props('unelevated dense no-caps rounded-full '
+                    'color=primary size=sm')
+        return
+
+    # --- État affiché : quantité et noms des offreurs ---
     if max_offers is None:
         text = f'Illimité · {count} offert(s)'
         bg, fg = '#e2e8f0', '#475569'
@@ -776,10 +857,10 @@ def render_offer_zone(it, refresh_fn, my_res, is_admin=False):
 
         ui.space()
 
-        if available and not i_reserved and not is_admin:
+        if available and not i_reserved:
             ui.button(
                 "J'offre", icon='favorite',
-                on_click=lambda: _open_offer_dialog(it, refresh_fn),
+                on_click=lambda: _handle_offer_click(it, refresh_fn, my_res),
             ).props('unelevated dense no-caps rounded-full '
                     'color=primary size=sm')
 
@@ -788,7 +869,8 @@ def render_offer_zone(it, refresh_fn, my_res, is_admin=False):
 # Rendu d'un item
 # ============================================================
 def render_items_grid(items, is_admin, refresh_fn, color,
-                      categories, move_item, wid, show_offers, my_res):
+                      categories, move_item, wid, show_offers, my_res,
+                      reveal_fn):
     # Liste sur une seule colonne : chaque cadeau occupe toute la
     # largeur, et sa hauteur ne dépend que de son propre contenu
     # (pas de `auto-rows-fr`, qui égalisait toutes les cartes).
@@ -798,11 +880,13 @@ def render_items_grid(items, is_admin, refresh_fn, color,
         for idx, it in enumerate(items):
             render_item(it, is_admin, refresh_fn, color, categories,
                         move_item, idx == 0,
-                        idx == len(items) - 1, wid, show_offers, my_res)
+                        idx == len(items) - 1, wid, show_offers, my_res,
+                        reveal_fn)
 
 
 def render_item(it, is_admin, refresh_fn, color, categories,
-                move_item, is_first, is_last, wid, show_offers, my_res):
+                move_item, is_first, is_last, wid, show_offers, my_res,
+                reveal_fn):
     item_bg = (
         f'radial-gradient(circle at center, '
         f'{light_bg(color, "90")} 0%, '
@@ -845,8 +929,8 @@ def render_item(it, is_admin, refresh_fn, color, categories,
                     b_ed.classes('hide-label-mobile')
                 b_del = ui.button(
                     icon='delete', text='Supprimer',
-                    on_click=lambda i=it['id']:
-                        _delete_and_refresh(i, refresh_fn))
+                    on_click=lambda item=it:
+                        _delete_and_refresh(item, refresh_fn))
                 b_del.props('flat dense no-caps color=negative size=sm')
                 b_del.classes('hide-label-mobile')
 
@@ -904,14 +988,49 @@ def render_item(it, is_admin, refresh_fn, color, categories,
                                 ).classes('price')
                                 p.style('color: #059669 !important;')
 
-        # --- Zone offres : masquée en mode édition (anti-spoiler),
-        #     sinon contrôlée par le toggle « Afficher/Masquer ». ---
-        if show_offers and not is_admin:
-            render_offer_zone(it, refresh_fn, my_res, is_admin)
+        # --- Zone offres : masquée en mode édition (anti-spoiler pour
+        #     la personne qui gère la liste). Sinon toujours affichée,
+        #     détaillée si l'état a été demandé, sinon réduite à
+        #     « Voir la disponibilité » + « J'offre ». ---
+        if not is_admin:
+            render_offer_zone(it, refresh_fn, my_res, show_offers,
+                              reveal_fn)
 
 
-def _delete_and_refresh(item_id, refresh_fn):
-    delete_item(item_id)
+async def _delete_and_refresh(it, refresh_fn):
+    """Supprime un cadeau, après confirmation s'il est déjà offert.
+
+    En mode édition l'état des offres est masqué (anti-spoiler) : on
+    prévient donc la personne que le cadeau semble déjà offert, pour
+    éviter de supprimer un cadeau attendu par quelqu'un.
+    """
+    if it.get('reservations'):
+        with ui.dialog() as dialog, ui.card().classes(
+            'w-96 max-w-[calc(100vw-2rem)] p-4 md:p-6 rounded-2xl'
+        ):
+            t = ui.label('Ce cadeau est sûrement offert').classes(
+                'text-lg font-bold')
+            t.style('color: #1e293b !important;')
+            s = ui.label(
+                f"« {it['name']} » semble déjà avoir été offert par "
+                "quelqu'un. Il vaut mieux attendre avant de le "
+                "supprimer : la personne qui l'a offert risquerait de "
+                "l'offrir en vain.") \
+                .classes('text-sm mt-2 break-words')
+            s.style('color: #64748b !important;')
+            q = ui.label('Supprimer quand même ?').classes(
+                'text-sm font-semibold mt-3')
+            q.style('color: #334155 !important;')
+            with ui.row().classes('w-full justify-end gap-2 mt-4'):
+                ui.button('Annuler',
+                          on_click=lambda: dialog.submit(False)) \
+                    .props('flat rounded-lg color=grey-7')
+                ui.button('Supprimer', icon='delete',
+                          on_click=lambda: dialog.submit(True)) \
+                    .props('unelevated rounded-lg color=negative')
+        if not await dialog:
+            return
+    delete_item(it['id'])
     refresh_fn()
     ui.notify('Cadeau supprimé.', type='info')
 
@@ -2122,6 +2241,20 @@ def wishlist_page(wid: int):
         app.storage.user[show_key] = show_offers
         page_body.refresh()
 
+    def reveal_offers():
+        """Affiche l'état des offres de tous les cadeaux.
+
+        Utilisé par « Voir les petites attentions » (en haut de la
+        page) comme par « Voir la disponibilité » (sur chaque
+        cadeau) : les deux points d'entrée révèlent la liste entière.
+        """
+        nonlocal show_offers
+        if show_offers:
+            return
+        show_offers = True
+        app.storage.user[show_key] = True
+        page_body.refresh()
+
     def set_admin(value):
         nonlocal is_admin
         is_admin = value
@@ -2360,7 +2493,7 @@ def wishlist_page(wid: int):
                             render_items_grid(
                                 cat_items, is_admin, page_body.refresh,
                                 color, categories, move_item, wid,
-                                show_offers, my_res)
+                                show_offers, my_res, reveal_offers)
 
                         if is_admin:
                             ui.button(
@@ -2384,7 +2517,7 @@ def wishlist_page(wid: int):
                         render_items_grid(
                             by_cat[None], is_admin, page_body.refresh,
                             color, categories, move_item, wid,
-                            show_offers, my_res)
+                            show_offers, my_res, reveal_offers)
 
     page_body()
 
