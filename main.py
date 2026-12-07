@@ -1,3 +1,4 @@
+import asyncio
 import secrets
 import unicodedata
 from nicegui import ui, app
@@ -19,6 +20,7 @@ from theme import (
     DEFAULT_GRADIENT, DEFAULT_SOLID, WISHLIST_COLORS,
     solid_css, light_bg,
 )
+from link_metadata import fetch_link_metadata
 
 init_db()
 
@@ -434,9 +436,90 @@ def build_item_fields(item=None, categories=None, default_category_id=None):
         with ui.column().classes('gap-1'):
             ll = ui.label('Ajouter des Liens :').classes('text-xs font-semibold')
             ll.style('color: #64748b !important;')
+            hint_link = ui.label(
+                "Collez le lien d'un site : les champs vides (titre, "
+                "image, nom du site, prix) sont complétés automatiquement."
+            ).classes('text-[11px] mb-1')
+            hint_link.style('color: #94a3b8 !important;')
 
             links_container = ui.column().classes('w-full gap-2')
             link_rows = []
+
+            def autofill_needed(entry):
+                """Vrai s'il reste au moins un champ à compléter."""
+                return (not (name_input.value or '').strip()
+                        or not (visual_input.value or '').strip()
+                        or not (entry['site'].value or '').strip()
+                        or entry['price'].value in (None, '', 0))
+
+            def fill_empty_fields(entry, info):
+                """Recopie les infos du site dans les champs vides.
+
+                Les champs déjà saisis ne sont jamais écrasés.
+                """
+                filled = []
+                title = (info.get('title') or '').strip()
+                image = (info.get('image') or '').strip()
+                site = (info.get('site') or '').strip()
+                price = info.get('price')
+                currency = (info.get('currency') or '').strip().upper()
+
+                if title and not (name_input.value or '').strip():
+                    name_input.value = title
+                    filled.append('titre')
+                if image and not (visual_input.value or '').strip():
+                    visual_input.value = image
+                    filled.append('image')
+                if site and not (entry['site'].value or '').strip():
+                    entry['site'].value = site
+                    filled.append('nom du site')
+                # Le prix du site n'est repris que s'il est en euros
+                # (l'application affiche tous les prix en €).
+                if (price is not None
+                        and entry['price'].value in (None, '', 0)
+                        and currency in ('', 'EUR', '€')):
+                    entry['price'].value = price
+                    filled.append('prix')
+                return filled
+
+            async def fill_from_link(entry, force=False):
+                """Complète les champs vides depuis l'URL du lien.
+
+                Appelé quand on quitte le champ URL, ou par le bouton
+                « baguette magique » de la ligne de lien.
+                """
+                url_value = (entry['url'].value or '').strip()
+                if not url_value or entry.get('busy'):
+                    return
+                if not force and entry.get('last_url') == url_value:
+                    return
+                if not force and not autofill_needed(entry):
+                    return
+
+                entry['last_url'] = url_value
+                entry['busy'] = True
+                btn = entry.get('btn')
+                if btn is not None:
+                    btn.props(add='loading')
+                try:
+                    info = await asyncio.to_thread(
+                        fetch_link_metadata, url_value)
+                finally:
+                    entry['busy'] = False
+                    if btn is not None:
+                        btn.props(remove='loading')
+
+                if info is None:
+                    ui.notify('Impossible de lire ce lien (site protégé, '
+                              'hors ligne ou adresse non autorisée).',
+                              type='warning')
+                    return
+                filled = fill_empty_fields(entry, info)
+                if filled:
+                    ui.notify('Champs complétés depuis le site : '
+                              + ', '.join(filled) + '.', type='positive')
+                elif force:
+                    ui.notify('Aucune information à compléter.', type='info')
 
             def add_link_row(site_val='', url_val='', price_val=None):
                 with links_container:
@@ -453,14 +536,30 @@ def build_item_fields(item=None, categories=None, default_category_id=None):
                             placeholder='Lien du site (http://...)', value=url_val,
                         ).props('outlined rounded dense') \
                             .classes('flex-[2] min-w-[80px]')
+
+                        entry = {'site': site, 'url': url, 'price': None,
+                                 'box': box, 'btn': None,
+                                 'last_url': '', 'busy': False}
+
+                        # Remplissage automatique depuis le lien saisi.
+                        fill_btn = ui.button(
+                            icon='auto_awesome',
+                            on_click=lambda e=entry: fill_from_link(e, True))
+                        fill_btn.props(
+                            'flat round dense color=primary size=xs')
+                        fill_btn.tooltip(
+                            'Remplir les champs vides depuis ce lien')
+                        entry['btn'] = fill_btn
+                        url.on('blur', lambda e=entry: fill_from_link(e))
+                        url.on('keydown.enter',
+                               lambda e=entry: fill_from_link(e))
+
                         price = ui.number(
                             placeholder='€', value=price_val,
                             format='%.2f',
                         ).props('outlined rounded dense') \
                             .classes('w-14 flex-shrink-0')
-
-                        entry = {'site': site, 'url': url,
-                                 'price': price, 'box': box}
+                        entry['price'] = price
 
                         def remove(e=entry):
                             if e in link_rows:
