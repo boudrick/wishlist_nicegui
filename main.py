@@ -458,7 +458,7 @@ def build_item_fields(item=None, categories=None, default_category_id=None):
             ll.style('color: #64748b !important;')
             hint_link = ui.label(
                 "Collez le lien d'un site : le récap s'ouvre tout seul pour "
-                "le premier lien, sinon cliquez sur ✨."
+                "le premier lien saisi, sinon cliquez sur ✨."
             ).classes('text-[11px] mb-1')
             hint_link.style('color: #94a3b8 !important;')
 
@@ -520,6 +520,16 @@ def build_item_fields(item=None, categories=None, default_category_id=None):
                 await fetch_info(entry)
 
             async def open_recap(entry):
+                """Ouvre le récapitulatif (un seul à la fois par lien)."""
+                if entry.get('recap_open'):
+                    return
+                entry['recap_open'] = True
+                try:
+                    await show_recap(entry)
+                finally:
+                    entry['recap_open'] = False
+
+            async def show_recap(entry):
                 """Récapitule les infos trouvées et applique la sélection.
 
                 Chaque champ est proposé avec une case à cocher (cochée
@@ -642,25 +652,33 @@ def build_item_fields(item=None, categories=None, default_category_id=None):
                     ui.notify('Champs mis à jour : '
                               + ', '.join(applied) + '.', type='positive')
 
-            async def auto_recap(entry):
-                """Ouvre le récapitulatif tout seul pour le premier lien.
+            def is_first_link(entry):
+                """Vrai si c'est le seul lien à avoir une adresse saisie."""
+                return not any(
+                    other is not entry
+                    and (other['url'].value or '').strip()
+                    for other in link_rows)
 
-                Déclenché quand on quitte le champ URL, uniquement si
-                l'adresse a changé (saisie ou collage) et une seule fois
-                par adresse : annuler le récap ne le fait pas revenir.
+            async def auto_recap(entry):
+                """Récap automatique pour le premier lien saisi.
+
+                Déclenché quand on quitte le champ URL. Les autres liens
+                restent en lecture silencieuse (récap au clic sur ✨).
+                Un seul récap automatique par adresse : l'annuler ne le
+                fait pas revenir.
                 """
                 url_value = (entry['url'].value or '').strip()
                 if not url_value:
                     return
-                if url_value == entry.get('initial_url'):
-                    return
-                if url_value == entry.get('auto_url'):
+                changed = (url_value != entry.get('initial_url')
+                           and url_value != entry.get('auto_url'))
+                if not changed or not is_first_link(entry):
+                    await prefetch(entry)
                     return
                 entry['auto_url'] = url_value
                 await open_recap(entry)
 
             def add_link_row(site_val='', url_val='', price_val=None):
-                is_first = not link_rows
                 with links_container:
                     with ui.row().classes(
                         'w-full items-center gap-1 no-wrap '
@@ -686,7 +704,8 @@ def build_item_fields(item=None, categories=None, default_category_id=None):
                                  'box': box, 'btn': None,
                                  'cache': None, 'task': None,
                                  'task_url': '',
-                                 'initial_url': url_val, 'auto_url': ''}
+                                 'initial_url': url_val, 'auto_url': '',
+                                 'recap_open': False}
 
                         # Auto-remplissage : ouvre le récapitulatif.
                         fill_btn = ui.button(
@@ -708,18 +727,12 @@ def build_item_fields(item=None, categories=None, default_category_id=None):
                             .props('flat round dense '
                                    'color=negative size=xs')
 
-                        # Premier lien : récap automatique dès qu'une
-                        # adresse est saisie. Liens suivants : lecture
-                        # silencieuse, récap au clic sur ✨.
-                        if is_first:
-                            url.on('blur',
-                                   lambda e=entry: auto_recap(e))
-                            url.on('keydown.enter',
-                                   lambda e=entry: auto_recap(e))
-                        else:
-                            url.on('blur', lambda e=entry: prefetch(e))
-                            url.on('keydown.enter',
-                                   lambda e=entry: prefetch(e))
+                        # Premier lien saisi : récap automatique. Liens
+                        # suivants : lecture silencieuse, récap au clic
+                        # sur ✨ (voir auto_recap).
+                        url.on('blur', lambda e=entry: auto_recap(e))
+                        url.on('keydown.enter',
+                               lambda e=entry: auto_recap(e))
                         link_rows.append(entry)
 
             existing = item.get('links') or []
