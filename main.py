@@ -1188,11 +1188,13 @@ def render_items_grid(items, is_admin, refresh_fn, color,
                       categories, move_item, wid, show_offers, my_res,
                       reveal_fn):
     # Liste sur une seule colonne : chaque cadeau occupe toute la
-    # largeur, et sa hauteur ne dépend que de son propre contenu
-    # (pas de `auto-rows-fr`, qui égalisait toutes les cartes).
-    with ui.element('div').classes(
-        'flex flex-col gap-3 md:gap-4 w-full'
-    ):
+    # largeur, et sa hauteur ne dépend que de son propre contenu.
+    # Conteneur en BLOC (et non flex) : avec NiceGUI 4, la chaîne de
+    # flex du layout comprimait les cartes et rognait leur dernière
+    # ligne (celle des offres), sur mobile notamment. En bloc, aucune
+    # compression n'est possible ; l'espacement est fait par le CSS
+    # `.wl-item-list > * + *`.
+    with ui.element('div').classes('wl-item-list w-full'):
         for idx, it in enumerate(items):
             render_item(it, is_admin, refresh_fn, color, categories,
                         move_item, idx == 0,
