@@ -1,5 +1,6 @@
 import asyncio
 import secrets
+import time
 import unicodedata
 from nicegui import ui, app
 from db import (
@@ -143,6 +144,46 @@ def _wishlist_matches_search(w, query):
 
 
 # ============================================================
+# Mode édition d'une liste (mémorisé par navigateur)
+# ============================================================
+# La date d'ouverture du mode édition est stockée avec le drapeau :
+# il est ainsi oublié tout seul si le navigateur n'a pas pu prévenir
+# le serveur en quittant la page (onglet fermé, téléphone en veille…).
+# Sans cela, une liste pouvait rester bloquée en mode édition et
+# masquer l'état des offres.
+EDIT_MODE_TTL = 24 * 3600
+
+
+def _edit_flag_is_fresh(value):
+    """Vrai si l'ouverture du mode édition date de moins de 24 h."""
+    if isinstance(value, bool):
+        # Ancienne version : simple `True` sans date. On considère ces
+        # valeurs comme périmées pour débloquer les navigateurs coincés.
+        return False
+    if isinstance(value, (int, float)):
+        return time.time() - value < EDIT_MODE_TTL
+    return False
+
+
+def _edit_mode_active(wid):
+    try:
+        return _edit_flag_is_fresh(app.storage.user.get(f'admin_wl_{wid}'))
+    except RuntimeError:
+        return False
+
+
+def _set_edit_mode(wid, active):
+    key = f'admin_wl_{wid}'
+    try:
+        if active:
+            app.storage.user[key] = time.time()
+        else:
+            app.storage.user.pop(key, None)
+    except RuntimeError:
+        pass
+
+
+# ============================================================
 # Réinitialisation au départ de la page wishlist
 # ============================================================
 _RESET_JS_ADDED = False
@@ -218,9 +259,21 @@ def add_reset_on_leave_js():
 
 
 @app.get('/api/reset_wishlist/{wid}')
-def api_reset_wishlist(wid):
-    app.storage.user.pop(f'admin_wl_{wid}', None)
-    app.storage.user[f'show_offers_wl_{wid}'] = False
+@app.post('/api/reset_wishlist/{wid}')
+async def api_reset_wishlist(wid):
+    """Efface le mode édition et l'affichage des offres.
+
+    Appelé par `navigator.sendBeacon` quand on quitte la page, donc en
+    **POST** : la route doit accepter POST (et GET pour rester
+    compatible). C'était le bug qui laissait les navigateurs — surtout
+    les téléphones — bloqués en mode édition, où les offres sont
+    volontairement masquées.
+    """
+    _set_edit_mode(wid, False)
+    try:
+        app.storage.user[f'show_offers_wl_{wid}'] = False
+    except RuntimeError:
+        pass
     return 'ok'
 
 
@@ -1371,10 +1424,7 @@ async def unlock_wishlist_admin(wid):
     w = get_wishlist(wid)
     if not w:
         return None
-    try:
-        already = app.storage.user.get(f'admin_wl_{wid}', False)
-    except RuntimeError:
-        already = False
+    already = _edit_mode_active(wid)
     if already or _admin_unlocked():
         return w
 
@@ -1397,7 +1447,7 @@ async def unlock_wishlist_admin(wid):
         ui.notify('Mot de passe défini, mode édition activé.',
                   type='positive')
 
-    app.storage.user[f'admin_wl_{wid}'] = True
+    _set_edit_mode(wid, True)
     return w
 
 
@@ -1544,7 +1594,7 @@ async def open_edit_wishlist_dialog(w):
                             .props('unelevated rounded-lg color=negative')
                 if await confirm:
                     delete_wishlist(wid)
-                    app.storage.user.pop(f'admin_wl_{wid}', None)
+                    _set_edit_mode(wid, False)
                     dialog.submit('deleted')
 
             def save():
@@ -2014,7 +2064,7 @@ def add_page():
                     (visual_in.value or '').strip() or None,
                     families=family_select.value,
                 )
-                app.storage.user[f'admin_wl_{wid}'] = True
+                _set_edit_mode(wid, True)
                 ui.notify('Liste créée ! Mode édition activé.',
                           type='positive')
                 ui.navigate.to(f'/wishlist/{wid}')
@@ -2352,12 +2402,12 @@ def admin_edit_wishlist(w):
     """Ouvre une liste depuis l'administration, directement en édition.
 
     Le mode édition de la page détail est mémorisé dans le stockage
-    utilisateur (`admin_wl_<id>`), exactement comme après la saisie du
-    mot de passe : on le positionne avant de naviguer, ce qui évite de
-    redemander le mot de passe et d'avoir à cliquer sur « Modifier ma
-    liste » une fois sur la page.
+    utilisateur (`admin_wl_<id>`, horodaté), exactement comme après la
+    saisie du mot de passe : on le positionne avant de naviguer, ce qui
+    évite de redemander le mot de passe et d'avoir à cliquer sur
+    « Modifier ma liste » une fois sur la page.
     """
-    app.storage.user[f"admin_wl_{w['id']}"] = True
+    _set_edit_mode(w['id'], True)
     ui.navigate.to(f"/wishlist/{w['id']}")
 
 
@@ -2491,8 +2541,11 @@ def wishlist_page(wid: int):
     ui.query('body').style(
         f'background-color: {light_bg(color, "20")} !important;')
 
-    admin_key = f'admin_wl_{wid}'
-    is_admin = app.storage.user.get(admin_key, False)
+    # Mode édition : la valeur est horodatée et expirée si elle est
+    # trop ancienne (navigateur fermé sans prévenir le serveur).
+    is_admin = _edit_mode_active(wid)
+    if not is_admin:
+        _set_edit_mode(wid, False)  # purge une ancienne valeur périmée
 
     # --- Masquer/afficher l'état des offres (masqué par défaut) ---
     show_key = f'show_offers_wl_{wid}'
@@ -2521,10 +2574,7 @@ def wishlist_page(wid: int):
     def set_admin(value):
         nonlocal is_admin
         is_admin = value
-        if value:
-            app.storage.user[admin_key] = True
-        else:
-            app.storage.user.pop(admin_key, None)
+        _set_edit_mode(wid, value)
         admin_button.refresh()
         page_body.refresh()
 
@@ -2580,7 +2630,7 @@ def wishlist_page(wid: int):
         if result == 'saved':
             ui.navigate.to(f'/wishlist/{wid}')
         elif result == 'deleted':
-            app.storage.user.pop(admin_key, None)
+            _set_edit_mode(wid, False)
             ui.navigate.to('/')
 
     @ui.refreshable
@@ -2675,6 +2725,14 @@ def wishlist_page(wid: int):
                                     d.style(
                                         'color: #334155 !important; '
                                         'white-space: pre-line !important;')
+                                if is_admin:
+                                    note = ui.label(
+                                        "Mode édition : l'état des offres "
+                                        "est masqué pour préserver la "
+                                        "surprise.")
+                                    note.classes('text-xs mt-1')
+                                    note.style(
+                                        'color: #64748b !important;')
                         if is_admin:
                             ui.button(
                                 icon='edit',
