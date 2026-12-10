@@ -1210,7 +1210,7 @@ def render_item(it, is_admin, refresh_fn, color, categories,
     )
 
     with ui.element('div').classes(
-        'wl-item-card rounded-2xl flex flex-col overflow-hidden'
+        'wl-item-card rounded-2xl overflow-hidden'
     ).style(
         f'background-color: {light_bg(color, "40")} !important; '
         f'background-image: {item_bg} !important; '

@@ -43,13 +43,20 @@ HEAD_HTML = '''
        centre (la zone la plus large), liens à droite.
      - sans photo et/ou sans lien : titre + description pleine largeur.
      ============================================================ */
+  /* Carte cadeau : simple bloc (surtout pas un conteneur flex).
+     Sur Safari mobile, une carte flex avec un enfant `flex: 1` et
+     `overflow: hidden` rognait la dernière ligne (celle des offres)
+     sur les cartes les plus hautes. En bloc, la carte prend la hauteur
+     de tout son contenu, ligne d'offres comprise. */
+  .wl-item-card {
+    display: block;
+    flex: 0 0 auto;
+  }
   .wl-item-body {
     display: flex;
     flex-direction: column;
     gap: .6rem;
     width: 100%;
-    flex: 1 1 auto;
-    min-height: 0;
   }
   .wl-item-title { order: 1; }
   .wl-item-media { order: 2; }
