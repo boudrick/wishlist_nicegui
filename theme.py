@@ -43,14 +43,33 @@ HEAD_HTML = '''
        centre (la zone la plus large), liens à droite.
      - sans photo et/ou sans lien : titre + description pleine largeur.
      ============================================================ */
+  /* Liste des cadeaux : conteneur en bloc, jamais flex.
+     Dans NiceGUI 4, un conteneur flex (même en colonne) pouvait être
+     comprimé par la chaîne de flex du layout : les cartes recevaient
+     une hauteur plus petite que leur contenu et la dernière ligne
+     (état des offres + « J'offre ») était rognée sur mobile.
+     En bloc, chaque carte garde la hauteur de tout son contenu. */
+  .wl-item-list {
+    display: block;
+    flex: 0 0 auto;
+    width: 100%;
+  }
+  .wl-item-list > * + * {
+    margin-top: .75rem;
+  }
+  @media (min-width: 768px) {
+    .wl-item-list > * + * {
+      margin-top: 1rem;
+    }
+  }
+
   /* Carte cadeau : simple bloc (surtout pas un conteneur flex).
-     Sur Safari mobile, une carte flex avec un enfant `flex: 1` et
-     `overflow: hidden` rognait la dernière ligne (celle des offres)
-     sur les cartes les plus hautes. En bloc, la carte prend la hauteur
-     de tout son contenu, ligne d'offres comprise. */
+     La carte doit prendre la hauteur de tout son contenu, ligne
+     d'offres comprise. */
   .wl-item-card {
     display: block;
     flex: 0 0 auto;
+    height: auto;
   }
   .wl-item-body {
     display: flex;
